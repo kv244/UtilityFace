@@ -28,7 +28,8 @@ face itself:
 - **[StepSync](StepSync)** — syncs the daily step count over BLE to an
   external receiver, e.g. an Arduino UNO R4 WiFi (see
   [StepSync/README.md](StepSync/README.md) and the receiver sketch in
-  [arduino/StepSyncReceiver](arduino/StepSyncReceiver)).
+  [arduino/StepSyncReceiver](arduino/StepSyncReceiver), described in
+  [Arduino receiver](#arduino-receiver-stepsyncreceiver) below).
 
 ## Repository layout
 
@@ -272,6 +273,75 @@ value, prints it to the serial monitor and blinks the onboard LED. Build,
 GATT profile and Arduino setup details are in
 [StepSync/README.md](StepSync/README.md).
 
+## Arduino receiver (StepSyncReceiver)
+
+[`arduino/StepSyncReceiver/StepSyncReceiver.ino`](arduino/StepSyncReceiver/StepSyncReceiver.ino)
+is the other half of StepSync: a single-file sketch that makes an Arduino UNO
+R4 WiFi (or another ArduinoBLE-compatible board) act as a BLE peripheral,
+ i.e. a GATT server, that receives the watch's daily step count. It does
+nothing with the number beyond printing it and blinking an LED; it is a
+reference receiver, not a data logger.
+
+**What it does**
+
+1. **Startup (`setup`)**: opens the serial port at 115200 baud and waits up
+   to 3 seconds for a serial monitor to attach. The wait is bounded because
+   on native-USB boards an unbounded `while (!Serial)` blocks forever when no
+   PC is connected, which would stop BLE from ever starting when the board is
+   powered standalone. It then sets the built-in LED as an output (off) and
+   starts the BLE stack. If BLE fails to start it prints an error and halts.
+2. **Advertising**: the board advertises the local name `StepSyncArduino` and
+   one GATT service (`329c2dc4-7fcc-47e0-b6df-20353df6efb3`) containing one
+   4-byte, readable and writable characteristic
+   (`b0a70198-d10c-4fa6-8ef3-d64e9a8f4c1d`). These UUIDs and the name must
+   match the watch app, which finds the board by its exact name.
+3. **Receiving (`loop`)**: it waits for a central (the watch) to connect and
+   prints its address. While connected it checks whether the characteristic
+   has been written. A write of exactly 4 bytes is decoded as a little-endian
+   32-bit unsigned integer, printed to the serial monitor, and signalled by
+   lighting the onboard LED for 500 ms. A write of any other length prints a
+   warning and is ignored. When the watch disconnects, the sketch prints the
+   address and goes back to waiting for the next connection.
+
+Serial monitor output (115200 baud) looks like this; the address and step
+count are examples:
+
+```
+StepSync BLE Receiver Active!
+Advertising Name: StepSyncArduino
+Service UUID: 329c2dc4-7fcc-47e0-b6df-20353df6efb3
+Waiting for Garmin central connection...
+Connected to central: aa:bb:cc:dd:ee:ff
+SUCCESS: Steps synced! Daily Step Count: 8214
+Disconnected from central: aa:bb:cc:dd:ee:ff
+```
+
+**Build and upload**
+
+- **Arduino IDE**: install the **ArduinoBLE** library, select *Arduino UNO R4
+  WiFi*, upload the sketch and open the serial monitor at 115200 baud.
+- **arduino-cli** (what CI runs, compile only):
+  ```bash
+  arduino-cli core install arduino:renesas_uno
+  arduino-cli lib install ArduinoBLE
+  arduino-cli compile --fqbn arduino:renesas_uno:unor4wifi arduino/StepSyncReceiver
+  ```
+
+CI compiles for the UNO R4 WiFi only. The sketch header says other
+ArduinoBLE-compatible boards should work, but that is not tested here.
+
+**Limitations**
+
+- The value is only printed and signalled with the LED. Nothing is stored or
+  forwarded (no WiFi, MQTT, or database).
+- The sketch does no authentication or encryption, and it does not check the
+  value's range. Any central that knows the service and characteristic UUIDs
+  can write a 4-byte value. The watch app's name match is a convenience for
+  finding the board, not a security control.
+- The 500 ms LED blink uses `delay()`, so the sketch does not check for new
+  writes during the blink.
+- It handles one connected central at a time.
+
 ## Known gaps / next steps
 
 - **GPS quality**: Removed (`Position.enableLocationEvents` is unavailable to
@@ -284,6 +354,8 @@ GATT profile and Arduino setup details are in
   original placeholder.
 - **WaveDetector** counting is untested against real motion, and the simulator
   cannot test it.
+- **StepSync receiver**: demo-grade (see its limitations above); it would need
+  authentication and a way to store or forward readings before real use.
 - **No automated tests**: verification is by building with strict type checks
   and running in the simulator and on a watch.
 - **Local paths**: the build commands use the author's Windows paths.
